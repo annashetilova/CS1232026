@@ -85,7 +85,10 @@ static void kv_set(struct kv *t, const char *key, const char *val)
 {
     struct entry **pp = kv_slot(t, key);
     if (*pp) {
-        (*pp)->val = xstrdup(val);
+        /* Шаблон: перезапис без звільнення. Старе значення губилося. */
+        char *nv = xstrdup(val);
+        free((*pp)->val);
+        (*pp)->val = nv;
         return;
     }
     struct entry *e = xmalloc(sizeof *e);
@@ -108,6 +111,9 @@ static int kv_del(struct kv *t, const char *key)
     struct entry *e = *pp;
     if (!e) return 0;
     *pp = e->next;
+    /* Шаблон: структура без полів. free(e) лишав ключ і значення сиротами. */
+    free(e->key);
+    free(e->val);
     free(e);
     t->count--;
     return 1;
@@ -116,6 +122,18 @@ static int kv_del(struct kv *t, const char *key)
 /* TODO 4. Звільнити всю пам'ять таблиці. */
 static void kv_destroy(struct kv *t)
 {
+    /* Шаблон: знищення контейнера. Спершу записи з ключами й значеннями,
+     * потім масив кошиків. next читаємо ДО free запису. */
+    for (size_t i = 0; i < t->nbucket; i++) {
+        struct entry *e = t->bucket[i];
+        while (e) {
+            struct entry *next = e->next;
+            free(e->key);
+            free(e->val);
+            free(e);
+            e = next;
+        }
+    }
     free(t->bucket);
     t->bucket = NULL;
     t->nbucket = t->count = 0;
@@ -178,11 +196,11 @@ static void execute(struct kv *t, char *line)
     if (strcmp(cmd, "SET") == 0) {
         char *k = strtok(NULL, " ");
         if (!k) { puts("error: usage"); return; }
-        char *key = xstrdup(k);
+        /* Шаблон: ранній вихід. Копія ключа губилася на return без значення.
+         * kv_set і так копіює ключ, тому зайва копія не потрібна. */
         char *val = strtok(NULL, "");          /* решта рядка */
         if (!val) { puts("error: usage"); return; }
-        kv_set(t, key, val);
-        free(key);
+        kv_set(t, k, val);
         puts("OK");
     } else if (strcmp(cmd, "GET") == 0) {
         char *key = strtok(NULL, " ");
