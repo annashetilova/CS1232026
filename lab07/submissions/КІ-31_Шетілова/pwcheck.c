@@ -79,15 +79,17 @@ static int do_hash(const char *prefix, unsigned long count)
 /* Чи відповідає пароль pw збереженому хешу stored? 1 — так, 0 — ні, -1 — помилка. */
 static int check_password(const char *pw, const char *stored)
 {
-    /* TODO 3. Обчисліть хеш пароля з тими самими методом, вартістю й сіллю,
-     * що й у stored (для crypt це і є другий аргумент), і порівняйте з stored.
-     *  — crypt не годиться: він повертає статичний буфер; беріть crypt_rn
-     *    зі struct crypt_data, яку виділіть у купі (вона займає ~32 КіБ);
-     *  — помилку libxcrypt повідомляє рядком, що починається з '*', або NULL;
-     *  — порівнюйте функцією same(), а не strcmp: чому — питання 6;
-     *  — перед поверненням затріть struct crypt_data (explicit_bzero). */
-    (void)pw; (void)stored; (void)same;
-    return -1;
+    struct crypt_data *cd = calloc(1, sizeof *cd);
+    if (!cd) return -1;
+    int rc;
+    char *h = crypt_rn(pw, stored, cd, (int)sizeof *cd);
+    if (!h || h[0] == '*')
+        rc = -1;
+    else
+        rc = same(h, stored);
+    explicit_bzero(cd, sizeof *cd);
+    free(cd);
+    return rc;
 }
 
 static int do_verify(const char *stored)
@@ -153,16 +155,41 @@ static int converse(int n, const struct pam_message **msg,
                     struct pam_response **resp, void *data)
 {
     (void)data;
-    /* TODO 4. Для кожного з n повідомлень:
-     *  — PAM_PROMPT_ECHO_OFF (пароль) і PAM_PROMPT_ECHO_ON: прочитати відповідь
-     *    read_secret (луну вимкнути лише для ECHO_OFF) і покласти strdup-копію
-     *    в r[i].resp; локальний буфер затерти;
-     *  — PAM_ERROR_MSG і PAM_TEXT_INFO: надрукувати msg у stderr;
-     *  — інше або помилка читання: звільнити вже виділені відповіді (затерши
-     *    їх) і повернути PAM_CONV_ERR.
-     * Масив відповідей r виділяється calloc на n елементів; при успіху
-     * записати його в *resp і повернути PAM_SUCCESS. */
-    (void)n; (void)msg; (void)resp;
+    if (n <= 0) return PAM_CONV_ERR;
+    struct pam_response *r = calloc((size_t)n, sizeof *r);
+    if (!r) return PAM_BUF_ERR;
+    for (int i = 0; i < n; i++) {
+        switch (msg[i]->msg_style) {
+        case PAM_PROMPT_ECHO_OFF:
+        case PAM_PROMPT_ECHO_ON: {
+            char buf[PWMAX];
+            if (read_secret(msg[i]->msg, buf, sizeof buf,
+                            msg[i]->msg_style == PAM_PROMPT_ECHO_ON) != 0) {
+                explicit_bzero(buf, sizeof buf);
+                goto fail;
+            }
+            r[i].resp = strdup(buf);
+            explicit_bzero(buf, sizeof buf);
+            if (!r[i].resp) goto fail;
+            break;
+        }
+        case PAM_ERROR_MSG:
+        case PAM_TEXT_INFO:
+            fprintf(stderr, "%s\n", msg[i]->msg);
+            break;
+        default:
+            goto fail;
+        }
+    }
+    *resp = r;
+    return PAM_SUCCESS;
+fail:
+    for (int i = 0; i < n; i++)
+        if (r[i].resp) {
+            explicit_bzero(r[i].resp, strlen(r[i].resp));
+            free(r[i].resp);
+        }
+    free(r);
     return PAM_CONV_ERR;
 }
 
