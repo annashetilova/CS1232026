@@ -34,12 +34,11 @@ struct kv {
     size_t count;
 };
 
-/* Історія запитів GET: однозв'язний список, новіші — на початку. */
-struct hnode {
-    char *key;
-    struct hnode *next;
-};
-static struct hnode *history;
+/* Історія запитів GET: кільцевий буфер на HIST_SHOW рядків.
+ * Шаблон: ріст без межі. Список ріс із кожним GET, а потрібні лише 16. */
+static char *hist[HIST_SHOW];
+static size_t hist_head;           /* куди писати наступний ключ */
+static size_t hist_count;          /* скільки слотів зайнято (≤ HIST_SHOW) */
 
 static void *xmalloc(size_t n)
 {
@@ -146,19 +145,28 @@ static void kv_destroy(struct kv *t)
  * рядків і не забудьте звільнити його наприкінці роботи. */
 static void history_add(const char *key)
 {
-    struct hnode *h = xmalloc(sizeof *h);
-    h->key = xstrdup(key);
-    h->next = history;
-    history = h;
+    char *copy = xstrdup(key);
+    free(hist[hist_head]);                      /* найстаріший ключ витісняється */
+    hist[hist_head] = copy;
+    hist_head = (hist_head + 1) % HIST_SHOW;
+    if (hist_count < HIST_SHOW) hist_count++;
 }
 
 static void history_print(void)
 {
     fputs("history", stdout);
-    int n = 0;
-    for (struct hnode *h = history; h && n < HIST_SHOW; h = h->next, n++)
-        printf(" %s", h->key);
+    for (size_t i = 0; i < hist_count; i++)     /* новіші першими */
+        printf(" %s", hist[(hist_head + HIST_SHOW - 1 - i) % HIST_SHOW]);
     putchar('\n');
+}
+
+static void history_free(void)
+{
+    for (size_t i = 0; i < HIST_SHOW; i++) {
+        free(hist[i]);
+        hist[i] = NULL;
+    }
+    hist_head = hist_count = 0;
 }
 
 /* ---------------- ввід ---------------- */
@@ -231,6 +239,7 @@ int main(void)
     while ((line = read_line(stdin, &buf, &cap)) != NULL)
         execute(&t, line);
     free(buf);
+    history_free();
     kv_destroy(&t);
     return 0;
 }
