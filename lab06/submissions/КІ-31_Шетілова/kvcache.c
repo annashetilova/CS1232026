@@ -180,8 +180,17 @@ static char *read_line(FILE *f, char **buf, size_t *cap)
     while ((c = getc(f)) != EOF && c != '\n') {
         if (len + 1 >= *cap) {
             *cap = *cap ? 2 * *cap : 64;
-            *buf = realloc(*buf, *cap);
-            if (!*buf) return NULL;            /* пам'яті немає — далі не читаємо */
+            /* Шаблон: p = realloc(p, n). При відмові realloc повертає NULL, а старий
+             * блок лишається живим, і єдиний вказівник на нього затирається.
+             * Тому результат йде в окрему змінну. */
+            char *tmp = realloc(*buf, *cap);
+            if (!tmp) {                        /* пам'яті немає — далі не читаємо */
+                free(*buf);
+                *buf = NULL;
+                *cap = 0;
+                return NULL;
+            }
+            *buf = tmp;
         }
         (*buf)[len++] = (char)c;
     }
