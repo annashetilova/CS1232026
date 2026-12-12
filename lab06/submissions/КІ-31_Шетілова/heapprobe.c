@@ -123,8 +123,21 @@ static int lands_in_mmap(size_t size, int prefree)
  * Якщо навіть hi іде в купу, повернути 0. */
 static size_t find_threshold(size_t hi, int prefree)
 {
-    (void)hi; (void)prefree;
-    return 0;
+    /* Якщо навіть найбільший запит іде в купу, порогу в [1, hi] немає. */
+    if (!lands_in_mmap(hi, prefree))
+        return 0;
+
+    /* Інваріант: lo ще може бути в купі, hi точно в mmap. Відповідь у [lo, hi].
+     * Двійковий пошук припускає монотонність: що більший запит, то ймовірніше mmap. */
+    size_t lo = 1;
+    while (lo < hi) {
+        size_t mid = lo + (hi - lo) / 2;      /* без переповнення lo + hi */
+        if (lands_in_mmap(mid, prefree))
+            hi = mid;                         /* mid уже в mmap: шукаємо лівіше */
+        else
+            lo = mid + 1;                     /* mid у купі: поріг правіше */
+    }
+    return lo;                                /* ~23 проби для hi = 8 МіБ */
 }
 
 static void do_threshold(void)
