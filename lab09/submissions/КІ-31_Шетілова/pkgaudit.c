@@ -248,17 +248,24 @@ typedef void (*dep_cb)(const char *name, void *ctx);
  * Назва — лише сама назва: без пробілів, дужок і кваліфікатора. */
 static void parse_deps(const char *field, dep_cb cb, void *ctx)
 {
-    /* TODO 3. Розберіть поле й викличте cb(назва, ctx) для кожної назви —
-     * і для обов'язкових залежностей, і для кожної з альтернатив.
-     *   - поле може бути NULL або порожнім — тоді нічого не робити;
-     *   - не псуйте field: розбирайте копію (xstrdup) і звільніть її;
-     *   - strtok_r для ',' і всередині — ще один strtok_r для '|'
-     *     (strtok без _r тут не годиться: два розбори вкладені);
-     *   - з кожного шматка приберіть пробіли (trim) і відріжте все, що
-     *     починається з пробілу, '(', '[', '<' або ':' (strcspn).
-     *
-     * Каркас не знаходить жодної залежності. */
-    (void)field; (void)cb; (void)ctx;
+    if (field == NULL || *field == '\0')
+        return;
+    char *copy = xstrdup(field);       /* field не чіпаємо — працюємо з копією */
+    char *p = copy;
+    while (*p) {
+        /* шматок до найближчої коми або вертикальної риски */
+        size_t len = strcspn(p, ",|");
+        char stop = p[len];
+        p[len] = '\0';
+        char *item = trim(p);
+        item[strcspn(item, " \t\r\n([<:")] = '\0';   /* лишаємо лише назву */
+        if (*item)
+            cb(item, ctx);
+        if (stop == '\0')
+            break;
+        p += len + 1;
+    }
+    free(copy);
 }
 
 /* ---------- stats ---------- */
@@ -313,19 +320,34 @@ static int cmd_deps(const char *name)
  * що надають (Provides) віртуальний пакет name. */
 struct mark_ctx { const struct pkg *self; };
 
+/* Допоміжна структура: чи є в Provides потрібна назва */
+struct prov_probe { const char *want; int found; };
+
+static void prov_check(const char *name, void *ctx)
+{
+    struct prov_probe *pp = ctx;
+    if (strcmp(name, pp->want) == 0)
+        pp->found = 1;
+}
+
 static void mark_used(const char *name, void *ctx)
 {
-    /* TODO 4. Пакет pkgs[i] потрібен (used = 1), якщо
-     *   - його назва збігається з name, або
-     *   - у його полі Provides є name (розберіть Provides тією самою
-     *     parse_deps: синтаксис у Provides такий самий — «назва (= версія)»).
-     * Залежність пакета від самого себе (m->self) не рахується.
-     * Підказка: щоб дізнатися з колбека parse_deps, чи трапилася назва,
-     * передайте через ctx невелику структуру або масив.
-     *
-     * Каркас нічого не позначає: усі пакети, крім обов'язкових, — «листки». */
     const struct mark_ctx *m = ctx;
-    (void)name; (void)m;
+    for (size_t j = 0; j < npkgs; j++) {
+        struct pkg *cand = &pkgs[j];
+        if (cand == m->self)                /* від самого себе — не рахується */
+            continue;
+        if (strcmp(cand->name, name) == 0) {
+            cand->used = 1;                 /* збіг за назвою пакета */
+            continue;
+        }
+        if (cand->provides && strstr(cand->provides, name)) {
+            struct prov_probe pp = { name, 0 };
+            parse_deps(cand->provides, prov_check, &pp);
+            if (pp.found)
+                cand->used = 1;             /* збіг через Provides */
+        }
+    }
 }
 
 static int cmd_leaves(void)
