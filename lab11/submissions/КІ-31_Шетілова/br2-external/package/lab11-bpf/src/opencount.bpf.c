@@ -96,7 +96,30 @@ int on_openat(struct openat_ctx *ctx)
 	 * verifier/bad_userptr.bpf.c і функцію-помічника для рядків
 	 * користувача в man 7 bpf-helpers.
 	 */
-	(void)cnt; (void)one; (void)cfg; (void)e; (void)zero;
+	cnt = bpf_map_lookup_elem(&counts, &key);
+	if (cnt) {
+		__sync_fetch_and_add(cnt, 1);
+	} else if (bpf_map_update_elem(&counts, &key, &one, BPF_NOEXIST)) {
+		/* ключ за цей час створив інший процесор: беремо його запис */
+		cnt = bpf_map_lookup_elem(&counts, &key);
+		if (cnt)
+			__sync_fetch_and_add(cnt, 1);
+	}
+
+	cfg = bpf_map_lookup_elem(&config, &zero);
+	if (!cfg || !cfg->verbose || !comm_eq(key.comm, cfg->target))
+		return 0;
+
+	e = bpf_ringbuf_reserve(&events, sizeof(*e), 0);
+	if (!e)
+		return 0;
+
+	e->pid = bpf_get_current_pid_tgid() >> 32;
+	__builtin_memcpy(e->comm, key.comm, sizeof(e->comm));
+	if (bpf_probe_read_user_str(e->path, sizeof(e->path),
+				    (const void *)ctx->filename) < 0)
+		e->path[0] = '\0';
+	bpf_ringbuf_submit(e, 0);
 	return 0;
 }
 

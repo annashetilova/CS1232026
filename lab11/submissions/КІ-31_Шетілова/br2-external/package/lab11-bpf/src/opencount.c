@@ -95,7 +95,28 @@ static int print_top(int map_fd, int top)
 	 * Значення ключа — bpf_map_lookup_elem(fd, &k, &value), тип __u64.
 	 * Не більше MAX_ROWS рядків.
 	 */
-	(void)map_fd;
+	struct comm_key ka, kb;
+	struct comm_key *prev = NULL, *cur = &ka;
+
+	for (;;) {
+		unsigned long long value = 0;
+
+		if (bpf_map_get_next_key(map_fd, prev, cur)) {
+			if (errno == ENOENT)
+				break;
+			return -1;
+		}
+		if (n >= MAX_ROWS)
+			break;
+		if (bpf_map_lookup_elem(map_fd, cur, &value) == 0) {
+			memcpy(rows[n].comm, cur->comm, COMM_LEN);
+			rows[n].count = value;
+			sum += value;
+			n++;
+		}
+		prev = cur;
+		cur = (cur == &ka) ? &kb : &ka;
+	}
 
 	qsort(rows, n, sizeof(rows[0]), by_count_desc);
 	printf("%-16s %10s\n", "COMM", "OPENAT");
