@@ -78,10 +78,23 @@ static int all_digits(const char *s)
  * Кожен процес — каталог /proc/<PID>, ім'я якого складається лише з цифр.
  * Повертає кількість або -1, якщо /proc не вдалося відкрити.
  */
+/* фільтр для scandir: залишає лише записи виду /proc/<PID> */
+static int is_pid_entry(const struct dirent *e)
+{
+	return all_digits(e->d_name);
+}
+
 static int count_processes(void)
 {
-	(void)all_digits; /* приберіть цей рядок, коли використаєте all_digits() */
-	return -1;
+	struct dirent **list;
+	int n = scandir("/proc", &list, is_pid_entry, NULL);
+
+	if (n < 0)
+		return -1;
+	for (int i = 0; i < n; i++)
+		free(list[i]);
+	free(list);
+	return n;
 }
 
 /*
@@ -93,10 +106,41 @@ static int count_processes(void)
  */
 static int scan_modules(const char *want, int *found)
 {
-	(void)want;
+	FILE *f = fopen("/proc/modules", "r");
+	char buf[512];
+	int line_start = 1;
+	int count = 0;
+
+	if (!f)
+		return -1;
 	if (found)
 		*found = 0;
-	return -1;
+
+	while (fgets(buf, sizeof buf, f)) {
+		size_t len = strlen(buf);
+
+		if (line_start) {
+			size_t n = strcspn(buf, " \t\n");
+
+			if (n > 0) {
+				count++;
+				if (want && found && strlen(want) == n &&
+				    strncmp(buf, want, n) == 0)
+					*found = 1;
+			}
+		}
+		line_start = len > 0 && buf[len - 1] == '\n';
+	}
+
+	if (ferror(f)) {
+		int saved = errno;
+
+		fclose(f);
+		errno = saved;
+		return -1;
+	}
+	fclose(f);
+	return count;
 }
 
 static const char *libc_name(void)
