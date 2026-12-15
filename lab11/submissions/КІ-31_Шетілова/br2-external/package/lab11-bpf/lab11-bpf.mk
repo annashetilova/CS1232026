@@ -9,6 +9,7 @@ LAB11_BPF_SITE = $(BR2_EXTERNAL_LAB11_PATH)/package/lab11-bpf/src
 LAB11_BPF_SITE_METHOD = local
 LAB11_BPF_LICENSE = GPL-2.0
 LAB11_BPF_LICENSE_FILES = COPYING
+LAB11_BPF_BIN_ARCH_EXCLUDE = /usr/lib/lab11
 LAB11_BPF_DEPENDENCIES = libbpf
 
 # BPF byte code is built by clang of the build machine: building
