@@ -93,25 +93,26 @@ static void ring_produce(struct lab13_dev *d, size_t n)
 
 static int lab13_open(struct inode *inode, struct file *f)
 {
-	/*
-	 * TODO 3a. Знайти наш пристрій і запам'ятати його у файлі:
-	 *   - inode->i_cdev вказує на поле cdev всередині struct lab13_dev;
-	 *     саму структуру поверне container_of(ptr, тип, поле);
-	 *   - покладіть її в f->private_data — read, write, poll, ioctl і
-	 *     release беруть пристрій саме звідти;
-	 *   - під d->lock збільшіть d->st.opens;
-	 *   - поверніть stream_open(inode, f): позиції у файлі немає, це
-	 *     потік байтів, як канал.
-	 */
-	return -ENODEV;
+	struct lab13_dev *d;
+
+	d = container_of(inode->i_cdev, struct lab13_dev, cdev);
+	f->private_data = d;
+
+	mutex_lock(&d->lock);
+	d->st.opens++;
+	mutex_unlock(&d->lock);
+
+	/* Позиції у файлі немає: пристрій — потік байтів, як канал. */
+	return stream_open(inode, f);
 }
 
 static int lab13_release(struct inode *inode, struct file *f)
 {
 	struct lab13_dev *d = f->private_data;
 
-	/* TODO 3b. Під d->lock зменшити d->st.opens. */
-	(void)d;
+	mutex_lock(&d->lock);
+	d->st.opens--;
+	mutex_unlock(&d->lock);
 	return 0;
 }
 
@@ -120,51 +121,95 @@ static int lab13_release(struct inode *inode, struct file *f)
 static ssize_t lab13_read(struct file *f, char __user *ubuf, size_t count, loff_t *ppos)
 {
 	struct lab13_dev *d = f->private_data;
+	size_t got = 0;
 
-	/*
-	 * TODO 4. Читання з кільцевого буфера (як із каналу):
-	 *   1. count == 0 → повернути 0.
-	 *   2. Взяти d->lock через mutex_lock_interruptible; перерваний
-	 *      сигналом → -ERESTARTSYS.
-	 *   3. Поки буфер порожній (d->used == 0):
-	 *        - з O_NONBLOCK у f->f_flags — відпустити м'ютекс, -EAGAIN;
-	 *        - інакше d->st.reads_blocked++, ВІДПУСТИТИ м'ютекс і спати:
-	 *          wait_event_interruptible(d->readq, READ_ONCE(d->used) > 0);
-	 *          ненуль (сигнал) → -ERESTARTSYS; потім знову взяти м'ютекс
-	 *          і перевірити умову ще раз — дані міг забрати інший читач.
-	 *   4. Копіювати copy_to_user у ubuf, доки done < count і буфер не
-	 *      порожній, шматками min(count - done, ring_read_span(d)) від
-	 *      d->buf + d->tail; після кожного — ring_consume(d, скопійовано).
-	 *      copy_to_user повертає, скільки байтів НЕ скопіював: якщо не
-	 *      нуль — врахувати скопійовану частину і зупинитися.
-	 *   5. d->st.bytes_read += done; відпустити м'ютекс.
-	 *   6. done == 0 → -EFAULT; інакше розбудити письменників
-	 *      (wake_up_interruptible(&d->writeq)) і повернути done.
-	 * Спати з м'ютексом не можна: письменник, який має розбудити
-	 * читача, сам на цьому м'ютексі й зависне.
-	 */
-	(void)d;
-	return -EINVAL;
+	if (count == 0)
+		return 0;
+
+	if (mutex_lock_interruptible(&d->lock))
+		return -ERESTARTSYS;
+
+	/* Порожній буфер: або EAGAIN, або сон, причому без м'ютекса. */
+	while (d->used == 0) {
+		bool nonblock = f->f_flags & O_NONBLOCK;
+
+		if (!nonblock)
+			d->st.reads_blocked++;
+		mutex_unlock(&d->lock);
+		if (nonblock)
+			return -EAGAIN;
+		if (wait_event_interruptible(d->readq, READ_ONCE(d->used) > 0))
+			return -ERESTARTSYS;
+		/* Прокинулись без м'ютекса: дані міг забрати інший читач. */
+		if (mutex_lock_interruptible(&d->lock))
+			return -ERESTARTSYS;
+	}
+
+	/* Кільце може "перегортатися" через кінець масиву: беремо шматками. */
+	do {
+		size_t n = min(count - got, ring_read_span(d));
+		size_t miss = copy_to_user(ubuf + got, d->buf + d->tail, n);
+
+		ring_consume(d, n - miss);
+		got += n - miss;
+		if (miss)
+			break;
+	} while (got < count && d->used > 0);
+
+	d->st.bytes_read += got;
+	mutex_unlock(&d->lock);
+
+	if (got == 0)
+		return -EFAULT;
+	wake_up_interruptible(&d->writeq);
+	return got;
 }
 
 static ssize_t lab13_write(struct file *f, const char __user *ubuf, size_t count,
-			   loff_t *ppos)
+						   loff_t *ppos)
 {
 	struct lab13_dev *d = f->private_data;
+	size_t put = 0;
 
-	/*
-	 * TODO 5. Запис — дзеркало читання:
-	 *   - повний буфер (d->used == d->size): з O_NONBLOCK — -EAGAIN,
-	 *     інакше d->st.writes_blocked++ і спати на d->writeq, поки
-	 *     READ_ONCE(d->used) < READ_ONCE(d->size);
-	 *   - копіювати copy_from_user у d->buf + d->head шматками
-	 *     min(count - done, ring_write_span(d)), після кожного —
-	 *     ring_produce; не вмістилося все — повернути, скільки вмістилося
-	 *     (неповний запис, як у каналу);
-	 *   - d->st.bytes_written += done; розбудити читачів (d->readq).
-	 */
-	(void)d;
-	return -EINVAL;
+	if (count == 0)
+		return 0;
+
+	if (mutex_lock_interruptible(&d->lock))
+		return -ERESTARTSYS;
+
+	/* Повний буфер: або EAGAIN, або сон на writeq без м'ютекса. */
+	while (d->used == d->size) {
+		bool nonblock = f->f_flags & O_NONBLOCK;
+
+		if (!nonblock)
+			d->st.writes_blocked++;
+		mutex_unlock(&d->lock);
+		if (nonblock)
+			return -EAGAIN;
+		if (wait_event_interruptible(d->writeq,
+									 READ_ONCE(d->used) < READ_ONCE(d->size)))
+			return -ERESTARTSYS;
+		if (mutex_lock_interruptible(&d->lock))
+			return -ERESTARTSYS;
+	}
+
+	do {
+		size_t n = min(count - put, ring_write_span(d));
+		size_t miss = copy_from_user(d->buf + d->head, ubuf + put, n);
+
+		ring_produce(d, n - miss);
+		put += n - miss;
+		if (miss)
+			break;
+	} while (put < count && d->used < d->size);
+
+	d->st.bytes_written += put;
+	mutex_unlock(&d->lock);
+
+	if (put == 0)
+		return -EFAULT;
+	wake_up_interruptible(&d->readq);
+	return put;
 }
 
 /* ───────────────────────── poll ───────────────────────── */
@@ -174,15 +219,17 @@ static __poll_t lab13_poll(struct file *f, poll_table *pt)
 	struct lab13_dev *d = f->private_data;
 	__poll_t mask = 0;
 
-	/*
-	 * TODO 6. Сказати poll/select/epoll, що можна зробити зараз:
-	 *   - poll_wait(f, черга, pt) для d->readq і d->writeq — це НЕ сон,
-	 *     лише реєстрація черг, щоб wake_up у read/write розбудив
-	 *     того, хто чекає в poll;
-	 *   - під d->lock: є дані → EPOLLIN | EPOLLRDNORM; є місце →
-	 *     EPOLLOUT | EPOLLWRNORM.
-	 */
-	(void)d;
+	/* Лише реєстрація черг: poll_wait сам нікого не присипляє. */
+	poll_wait(f, &d->readq, pt);
+	poll_wait(f, &d->writeq, pt);
+
+	mutex_lock(&d->lock);
+	if (d->used > 0)
+		mask |= EPOLLIN | EPOLLRDNORM;
+	if (d->used < d->size)
+		mask |= EPOLLOUT | EPOLLWRNORM;
+	mutex_unlock(&d->lock);
+
 	return mask;
 }
 
@@ -193,7 +240,6 @@ static long lab13_ioctl(struct file *f, unsigned int cmd, unsigned long arg)
 	struct lab13_dev *d = f->private_data;
 	void __user *uarg = (void __user *)arg;
 
-	(void)uarg;
 	switch (cmd) {
 	case LAB13_IOC_CLEAR:
 		mutex_lock(&d->lock);
@@ -202,22 +248,57 @@ static long lab13_ioctl(struct file *f, unsigned int cmd, unsigned long arg)
 		wake_up_interruptible(&d->writeq);
 		return 0;
 
-	/*
-	 * TODO 7. Ще дві команди з lab13_ioctl.h:
-	 *   LAB13_IOC_GET_STATS — скопіювати d->st у локальну struct
-	 *     lab13_stats під d->lock, дописати used, size і minor
-	 *     (MINOR(d->cdev.dev)) і віддати copy_to_user(uarg, ...);
-	 *     поганий вказівник → -EFAULT. Копіювати — вже без м'ютекса.
-	 *   LAB13_IOC_RESIZE — прочитати u32 з uarg (get_user), перевірити
-	 *     межі LAB13_MINBUF..LAB13_MAXBUF (-EINVAL), виділити новий буфер
-	 *     kmalloc(..., GFP_KERNEL) ДО м'ютекса, під м'ютексом: буфер не
-	 *     порожній → -EBUSY (і звільнити новий), інакше підмінити d->buf,
-	 *     d->size, обнулити head і tail; старий буфер звільнити після
-	 *     mutex_unlock і розбудити письменників.
-	 */
+	case LAB13_IOC_GET_STATS: {
+		struct lab13_stats snap;
+
+		/* Знімок робимо під м'ютексом, а віддаємо користувачу вже без нього. */
+		mutex_lock(&d->lock);
+		snap = d->st;
+		snap.used = d->used;
+		snap.size = d->size;
+		snap.minor = MINOR(d->cdev.dev);
+		mutex_unlock(&d->lock);
+
+		if (copy_to_user(uarg, &snap, sizeof(snap)))
+			return -EFAULT;
+		return 0;
+	}
+
+	case LAB13_IOC_RESIZE: {
+		char *fresh, *prev = NULL;
+		long ret = 0;
+		u32 want;
+
+		if (get_user(want, (u32 __user *)uarg))
+			return -EFAULT;
+		if (want < LAB13_MINBUF || want > LAB13_MAXBUF)
+			return -EINVAL;
+
+		/* kmalloc(GFP_KERNEL) може спати, тому виділяємо до м'ютекса. */
+		fresh = kmalloc(want, GFP_KERNEL);
+		if (!fresh)
+			return -ENOMEM;
+
+		mutex_lock(&d->lock);
+		if (d->used) {
+			ret = -EBUSY;
+		} else {
+			prev = d->buf;
+			d->buf = fresh;
+			d->size = want;
+			d->head = d->tail = 0;
+		}
+		mutex_unlock(&d->lock);
+
+		/* Зайвий буфер (новий при EBUSY, старий після підміни) — поза м'ютексом. */
+		kfree(ret ? fresh : prev);
+		if (!ret)
+			wake_up_interruptible(&d->writeq);
+		return ret;
+	}
 
 	default:
-		return -ENOTTY;	/* «не та команда для цього пристрою» */
+		return -ENOTTY; /* «не та команда для цього пристрою» */
 	}
 }
 
@@ -283,20 +364,36 @@ static const struct class lab13_class = {
 /* Підготувати пристрій номер i і зробити його видимим. */
 static int lab13_dev_setup(struct lab13_dev *d, int i)
 {
-	/*
-	 * TODO 2a. Підготувати пристрій номер i і зробити його видимим:
-	 *   1. Буфер: kmalloc(bufsize, GFP_KERNEL) у d->buf, d->size = bufsize.
-	 *   2. mutex_init(&d->lock), init_waitqueue_head для readq і writeq.
-	 *   3. cdev_init(&d->cdev, &lab13_fops); d->cdev.owner = THIS_MODULE;
-	 *      cdev_add(&d->cdev, MKDEV(MAJOR(lab13_devt), i), 1).
-	 *      Після cdev_add open може прийти будь-якої миті — тому кроки
-	 *      1–2 мають бути зроблені ДО нього.
-	 *   4. device_create(&lab13_class, NULL, номер, d, LAB13_NAME "-%d", i)
-	 *      у d->dev; помилку перевіряти IS_ERR/PTR_ERR, а не на NULL.
-	 * На кожну помилку — прибрати вже зроблене у зворотному порядку
-	 * (goto на мітки внизу функції) і повернути код помилки.
-	 */
-	return -ENODEV;
+	dev_t devt = MKDEV(MAJOR(lab13_devt), i);
+	int err;
+
+	/* Усе, що читають open/read/write, готуємо ДО cdev_add. */
+	d->buf = kmalloc(bufsize, GFP_KERNEL);
+	if (!d->buf)
+		return -ENOMEM;
+	d->size = bufsize;
+	mutex_init(&d->lock);
+	init_waitqueue_head(&d->readq);
+	init_waitqueue_head(&d->writeq);
+
+	cdev_init(&d->cdev, &lab13_fops);
+	d->cdev.owner = THIS_MODULE;
+	err = cdev_add(&d->cdev, devt, 1);
+	if (err)
+		goto drop_buf;
+
+	d->dev = device_create(&lab13_class, NULL, devt, d, LAB13_NAME "-%d", i);
+	if (IS_ERR(d->dev)) {
+		err = PTR_ERR(d->dev);
+		goto drop_cdev;
+	}
+	return 0;
+
+drop_cdev:
+	cdev_del(&d->cdev);
+drop_buf:
+	kfree(d->buf);
+	return err;
 }
 
 /* Прибрати пристрій — у порядку, зворотному до lab13_dev_setup (готово). */
@@ -309,25 +406,45 @@ static void lab13_dev_teardown(struct lab13_dev *d)
 
 static int __init lab13_init(void)
 {
-	int err = 0, i = 0;
+	int err, i;
 
 	if (ndevs < 1 || ndevs > LAB13_MAXDEVS || bufsize < LAB13_MINBUF ||
-	    bufsize > LAB13_MAXBUF)
+		bufsize > LAB13_MAXBUF)
 		return -EINVAL;
 
-	/*
-	 * TODO 2b. Зареєструвати драйвер у порядку, дзеркальному до lab13_exit:
-	 *   1. alloc_chrdev_region(&lab13_devt, 0, ndevs, LAB13_NAME) —
-	 *      ядро вибере старший номер, молодші 0..ndevs-1 наші;
-	 *   2. class_register(&lab13_class);
-	 *   3. lab13_devs = kcalloc(ndevs, sizeof(*lab13_devs), GFP_KERNEL);
-	 *   4. lab13_dev_setup для кожного i;
-	 *   5. pr_info("lab13_ring: major=%d ndevs=%d bufsize=%u\n", ...).
-	 * Помилка на кроці k — прибрати кроки k-1, ..., 1 (goto), для вже
-	 * готових пристроїв — lab13_dev_teardown у зворотному порядку.
-	 */
-	(void)i;
-	return err ? err : -ENODEV;
+	err = alloc_chrdev_region(&lab13_devt, 0, ndevs, LAB13_NAME);
+	if (err)
+		return err;
+
+	err = class_register(&lab13_class);
+	if (err)
+		goto undo_region;
+
+	lab13_devs = kcalloc(ndevs, sizeof(*lab13_devs), GFP_KERNEL);
+	if (!lab13_devs) {
+		err = -ENOMEM;
+		goto undo_class;
+	}
+
+	for (i = 0; i < ndevs; i++) {
+		err = lab13_dev_setup(&lab13_devs[i], i);
+		if (err)
+			goto undo_devs;
+	}
+
+	pr_info("lab13_ring: major=%d ndevs=%d bufsize=%u\n",
+			MAJOR(lab13_devt), ndevs, bufsize);
+	return 0;
+
+undo_devs:
+	while (i-- > 0)
+		lab13_dev_teardown(&lab13_devs[i]);
+	kfree(lab13_devs);
+undo_class:
+	class_unregister(&lab13_class);
+undo_region:
+	unregister_chrdev_region(lab13_devt, ndevs);
+	return err;
 }
 
 static void __exit lab13_exit(void)
