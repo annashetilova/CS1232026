@@ -43,6 +43,11 @@
 static char target[TASK_COMM_LEN];
 static bool verbose;
 
+module_param_string(target, target, sizeof(target), 0444);
+MODULE_PARM_DESC(target, "comm of the process to watch; set when loading, read-only afterwards");
+module_param(verbose, bool, 0644);
+MODULE_PARM_DESC(verbose, "log each openat() of the target process; can be toggled at run time");
+
 static atomic64_t total = ATOMIC64_INIT(0);
 static atomic64_t matched = ATOMIC64_INIT(0);
 
@@ -61,24 +66,37 @@ static struct proc_dir_entry *proc_entry;
  */
 static void probe_sys_enter(void *data, struct pt_regs *regs, long id)
 {
-	/*
-	 * TODO 3. Пробник.
-	 *  1. Нас цікавить лише openat(): порівняйте id з __NR_openat.
-	 *  2. Збільште total (atomic64_inc: пробник працює на всіх процесорах
-	 *     одночасно).
-	 *  3. Якщо target порожній — усе. Інакше візьміть ім'я поточного
-	 *     процесу (get_task_comm(comm, current)) і порівняйте з target
-	 *     (strncmp, TASK_COMM_LEN). Не збіглося — усе.
-	 *  4. Збільште matched і запишіть номер у pr_debug:
-	 *       "%s[%d] openat #%lld\n" (ім'я, task_pid_nr(current), номер).
-	 *  5. Якщо verbose (READ_ONCE(verbose)) — дістаньте ім'я файла:
-	 *     syscall_get_arguments(current, regs, args) дає аргументи виклику,
-	 *     ім'я файла — args[1], і це адреса в пам'яті ПРОЦЕСУ. Скопіюйте
-	 *     рядок у path через strncpy_from_user (не більше PATH_LEN байтів;
-	 *     пам'ятайте про помилку й про рядок без нуля в кінці) і запишіть
-	 *     у журнал pr_info_ratelimited:
-	 *       "%s[%d] openat %s\n" (ім'я, pid, path).
-	 */
+	char comm[TASK_COMM_LEN];
+	char path[PATH_LEN];
+	unsigned long args[6];
+	long len;
+
+	if (id != __NR_openat)
+		return;
+
+	atomic64_inc(&total);
+
+	if (!target[0])
+		return;
+	get_task_comm(comm, current);
+	if (strcmp(comm, target) != 0)
+		return;
+
+	atomic64_inc(&matched);
+	pr_debug("%s[%d] openat, matched=%lld\n", comm, task_pid_nr(current),
+		 (long long)atomic64_read(&matched));
+
+	if (!READ_ONCE(verbose))
+		return;
+
+	syscall_get_arguments(current, regs, args);
+	len = strncpy_from_user(path, (const char __user *)args[1], PATH_LEN);
+	if (len < 0)
+		return;
+	if (len >= PATH_LEN)
+		len = PATH_LEN - 1;
+	path[len] = '\0';
+	pr_info_ratelimited("%s[%d] openat %s\n", comm, task_pid_nr(current), path);
 }
 
 static int opencount_show(struct seq_file *m, void *v)
@@ -100,6 +118,8 @@ static void find_sys_enter(struct tracepoint *tp, void *priv)
 
 static int __init opencount_init(void)
 {
+	int err;
+
 	for_each_kernel_tracepoint(find_sys_enter, &tp_sys_enter);
 	if (!tp_sys_enter) {
 		pr_err("no sys_enter tracepoint: is CONFIG_FTRACE_SYSCALLS set?\n");
@@ -110,29 +130,32 @@ static int __init opencount_init(void)
 	if (!proc_entry)
 		return -ENOMEM;
 
-	/*
-	 * TODO 4a. Зареєструйте probe_sys_enter на tp_sys_enter
-	 * (tracepoint_probe_register, data = NULL). Якщо реєстрація не
-	 * вдалася — запишіть помилку в журнал, приберіть уже створений
-	 * /proc/lab11_opencount і поверніть код помилки: модуль, що не
-	 * завантажився, не має лишати по собі нічого.
-	 */
+	err = tracepoint_probe_register(tp_sys_enter, probe_sys_enter, NULL);
+	if (err)
+		goto undo_proc;
 
 	pr_info("watching openat(), target=%s verbose=%d\n",
 		target[0] ? target : "-", verbose);
 	return 0;
+
+undo_proc:
+	pr_err("cannot register sys_enter probe: %d\n", err);
+	proc_remove(proc_entry);
+	return err;
 }
 
 static void __exit opencount_exit(void)
 {
-	/*
-	 * TODO 4b. Зніміть пробник (tracepoint_probe_unregister) і, перш
-	 * ніж ядро звільнить код модуля, дочекайтеся, поки пробник, що саме
-	 * виконується на іншому процесорі, завершиться
-	 * (tracepoint_synchronize_unregister). Потім приберіть /proc-файл.
-	 */
-	pr_info("unloaded: total=%lld matched=%lld\n",
-		(long long)atomic64_read(&total), (long long)atomic64_read(&matched));
+	long long t, m;
+
+	tracepoint_probe_unregister(tp_sys_enter, probe_sys_enter, NULL);
+	/* пробник міг ще виконуватися на іншому процесорі: чекаємо його кінця */
+	tracepoint_synchronize_unregister();
+	proc_remove(proc_entry);
+
+	t = atomic64_read(&total);
+	m = atomic64_read(&matched);
+	pr_info("unloaded: total=%lld matched=%lld\n", t, m);
 }
 
 module_init(opencount_init);
