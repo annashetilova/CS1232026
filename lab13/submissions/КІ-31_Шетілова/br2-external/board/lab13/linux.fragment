@@ -29,3 +29,9 @@ CONFIG_SOFTLOCKUP_DETECTOR=y
 # перевірку, що copy_to_user і copy_from_user не виходять за межі
 # об'єкта в купі чи стеку ядра. Назви шукайте в make linux-menuconfig
 # (клавіша /): Device Drivers → Block devices і Security options.
+
+# Блокові пристрої для частини 5: brd (/dev/ram0) і null_blk (/dev/nullb0).
+CONFIG_BLK_DEV_NULL_BLK=m
+CONFIG_BLK_DEV_RAM=m
+# Перевірка меж об'єкта в copy_to_user і copy_from_user.
+CONFIG_HARDENED_USERCOPY=y
