@@ -96,35 +96,35 @@ struct run {
  */
 static int worker_finish(struct run *r)
 {
-/* Хто закінчив останнім, будить того, хто чекає в run_threads(). */
-if (atomic_dec_and_test(&r->running))
-complete(&r->done);
+	/* Хто закінчив останнім, будить того, хто чекає в run_threads(). */
+	if (atomic_dec_and_test(&r->running))
+		complete(&r->done);
 
-/* Далі чекаємо на kthread_stop(). Стан ставимо ДО перевірки прапорця:
+	/* Далі чекаємо на kthread_stop(). Стан ставимо ДО перевірки прапорця:
  * тоді пробудження, що прийде між перевіркою і schedule(), не
  * загубиться. */
-for (;;) {
-set_current_state(TASK_INTERRUPTIBLE);
-if (kthread_should_stop())
-break;
-schedule();
-}
-__set_current_state(TASK_RUNNING);
-return 0;
+	for (;;) {
+		set_current_state(TASK_INTERRUPTIBLE);
+		if (kthread_should_stop())
+			break;
+		schedule();
+	}
+	__set_current_state(TASK_RUNNING);
+	return 0;
 }
 
 /* Зупинити перші n потоків прогону. */
 static void stop_threads(struct run *r, unsigned int n)
 {
-while (n--)
-kthread_stop(r->task[n]);
+	while (n--)
+		kthread_stop(r->task[n]);
 }
 
 /* Наступний онлайн-процесор по колу. */
 static int next_online_cpu(int cpu)
 {
-cpu = cpumask_next(cpu, cpu_online_mask);
-return cpu < nr_cpu_ids ? cpu : cpumask_first(cpu_online_mask);
+	cpu = cpumask_next(cpu, cpu_online_mask);
+	return cpu < nr_cpu_ids ? cpu : cpumask_first(cpu_online_mask);
 }
 
 /*
@@ -134,38 +134,39 @@ return cpu < nr_cpu_ids ? cpu : cpumask_first(cpu_online_mask);
  */
 static s64 run_threads(struct run *r, int (*fn)(void *), const char *tag)
 {
-int cpu = cpumask_first(cpu_online_mask);
-unsigned int i;
-u64 t0, t1;
+	int cpu = cpumask_first(cpu_online_mask);
+	unsigned int i;
+	u64 t0, t1;
 
-atomic_set(&r->running, r->nthreads);
-init_completion(&r->done);
+	atomic_set(&r->running, r->nthreads);
+	init_completion(&r->done);
 
-for (i = 0; i < r->nthreads; i++) {
-struct task_struct *t;
+	for (i = 0; i < r->nthreads; i++) {
+		struct task_struct *t;
 
-r->arg[i].r = r;
-r->arg[i].id = i;
-t = kthread_create(fn, &r->arg[i], "lab12/%s%u", tag, i);
-if (IS_ERR(t)) {
-s64 err = PTR_ERR(t);
+		r->arg[i].r = r;
+		r->arg[i].id = i;
+		t = kthread_create(fn, &r->arg[i], "lab12/%s%u", tag, i);
+		if (IS_ERR(t)) {
+			s64 err = PTR_ERR(t);
 
-stop_threads(r, i);
-return err;
-}
-kthread_bind(t, cpu);
-r->task[i] = t;
-cpu = next_online_cpu(cpu);
-}
+			stop_threads(r, i);
+			return err;
+		}
+		kthread_bind(t, cpu);
+		r->task[i] = t;
+		cpu = next_online_cpu(cpu);
+	}
 
-t0 = ktime_get_ns();
-for (i = 0; i < r->nthreads; i++)
-wake_up_process(r->task[i]);
-wait_for_completion(&r->done);
-t1 = ktime_get_ns();
+	t0 = ktime_get_ns();
+	for (i = 0; i < r->nthreads; i++)
+		wake_up_process(r->task[i]);
+	wait_for_completion(&r->done);
+	t1 = ktime_get_ns();
 
-stop_threads(r, r->nthreads);
-return t1 - t0;
+	for (i = 0; i < r->nthreads; i++)
+		kthread_stop(r->task[i]);
+	return t1 - t0;
 }
 
 /* ───────────────────────── експеримент count ───────────────────────── */
@@ -179,30 +180,30 @@ static DEFINE_MUTEX(count_mutex);
 /* Одне збільшення лічильника в режимі mode. */
 static __always_inline void count_once(enum mode mode)
 {
-switch (mode) {
-case M_NONE:
-/* Три кроки без захисту: прочитати, додати, записати. */
-WRITE_ONCE(plain_counter, READ_ONCE(plain_counter) + 1);
-break;
-case M_ATOMIC:
-atomic64_inc(&atomic_counter);
-break;
-case M_SPIN:
-spin_lock(&count_lock);
-plain_counter++;
-spin_unlock(&count_lock);
-break;
-case M_MUTEX:
-mutex_lock(&count_mutex);
-plain_counter++;
-mutex_unlock(&count_mutex);
-break;
-case M_PERCPU:
-this_cpu_inc(pcpu_counter);
-break;
-default:
-break;
-}
+	switch (mode) {
+	case M_NONE:
+		/* Три кроки без захисту: прочитати, додати, записати. */
+		WRITE_ONCE(plain_counter, READ_ONCE(plain_counter) + 1);
+		break;
+	case M_ATOMIC:
+		atomic64_inc(&atomic_counter);
+		break;
+	case M_SPIN:
+		spin_lock(&count_lock);
+		plain_counter++;
+		spin_unlock(&count_lock);
+		break;
+	case M_MUTEX:
+		mutex_lock(&count_mutex);
+		plain_counter++;
+		mutex_unlock(&count_mutex);
+		break;
+	case M_PERCPU:
+		this_cpu_inc(pcpu_counter);
+		break;
+	default:
+		break;
+	}
 }
 
 static int count_worker(void *data)
@@ -223,20 +224,20 @@ static int count_worker(void *data)
 
 static unsigned long count_total(enum mode mode)
 {
-unsigned long sum = 0;
-int cpu;
+	unsigned long sum = 0;
+	int cpu;
 
-switch (mode) {
-case M_ATOMIC:
-return atomic64_read(&atomic_counter);
-case M_PERCPU:
-/* Сума копій усіх процесорів: на момент читання вона наближена. */
-for_each_possible_cpu(cpu)
-sum += per_cpu(pcpu_counter, cpu);
-return sum;
-default:
-return READ_ONCE(plain_counter);
-}
+	switch (mode) {
+	case M_ATOMIC:
+		return atomic64_read(&atomic_counter);
+	case M_PERCPU:
+		/* Сума копій усіх процесорів: на момент читання вона наближена. */
+		for_each_possible_cpu(cpu)
+		sum += per_cpu(pcpu_counter, cpu);
+		return sum;
+	default:
+		return READ_ONCE(plain_counter);
+	}
 }
 
 static int run_count(struct run *r)
@@ -292,45 +293,24 @@ static DECLARE_DELAYED_WORK(cfg_writer, cfg_writer_fn);
 
 static void fill_inplace(unsigned long gen)
 {
-int i;
+	int i;
 
-WRITE_ONCE(cfg_inplace.gen, gen);
-for (i = 0; i < CFG_WORDS; i++)
-WRITE_ONCE(cfg_inplace.v[i], gen);
+	WRITE_ONCE(cfg_inplace.gen, gen);
+	for (i = 0; i < CFG_WORDS; i++)
+		WRITE_ONCE(cfg_inplace.v[i], gen);
 }
 
 /* RCU-оновлення: нова версія замість зміни на місці. false — не вистачило пам'яті. */
-static bool cfg_publish_rcu(unsigned long gen)
-{
-struct lab12_cfg *fresh, *prev;
-int i;
-
-fresh = kmalloc(sizeof(*fresh), GFP_KERNEL);
-if (!fresh)
-return false;
-fresh->gen = gen;
-for (i = 0; i < CFG_WORDS; i++)
-fresh->v[i] = gen;
-
-mutex_lock(&cfg_update_lock);
-prev = rcu_replace_pointer(cfg_rcu, fresh,
-   lockdep_is_held(&cfg_update_lock));
-mutex_unlock(&cfg_update_lock);
-
-/* Старою версією ще можуть користуватися читачі: звільнить ядро. */
-kfree_rcu(prev, rcu);
-return true;
-}
 
 /* Не нуль, якщо слова версії не збігаються з її номером («розірвана» версія). */
 static __always_inline unsigned long cfg_diff(const struct lab12_cfg *c)
 {
-unsigned long gen = c->gen, diff = 0;
-int i;
+	unsigned long gen = c->gen, diff = 0;
+	int i;
 
-for (i = 0; i < CFG_WORDS; i++)
-diff |= c->v[i] ^ gen;
-return diff;
+	for (i = 0; i < CFG_WORDS; i++)
+		diff |= c->v[i] ^ gen;
+	return diff;
 }
 
 /*
@@ -339,72 +319,91 @@ return diff;
  */
 static void cfg_writer_fn(struct work_struct *work)
 {
-unsigned long gen = updates + 1;
-bool done = true;
+	unsigned long gen = updates + 1;
+	bool done = true;
 
-switch (cfg_mode) {
-case M_NONE:
-fill_inplace(gen);
-break;
-case M_SPIN:
-spin_lock(&cfg_spin);
-fill_inplace(gen);
-spin_unlock(&cfg_spin);
-break;
-case M_RW:
-write_lock(&cfg_rw);
-fill_inplace(gen);
-write_unlock(&cfg_rw);
-break;
-case M_RCU:
-done = cfg_publish_rcu(gen);
-break;
-default:
-break;
-}
-if (done)
-updates = gen;
+	switch (cfg_mode) {
+	case M_NONE:
+		fill_inplace(gen);
+		break;
+	case M_SPIN:
+		spin_lock(&cfg_spin);
+		fill_inplace(gen);
+		spin_unlock(&cfg_spin);
+		break;
+	case M_RW:
+		write_lock(&cfg_rw);
+		fill_inplace(gen);
+		write_unlock(&cfg_rw);
+		break;
+	case M_RCU: {
+		struct lab12_cfg *fresh, *prev;
+		int i;
 
-/* Поки експеримент іде, ставимо цю саму роботу в чергу ще раз. */
-if (READ_ONCE(writer_on))
-schedule_delayed_work(&cfg_writer, 1);
+		fresh = kmalloc(sizeof(*fresh), GFP_KERNEL);
+		if (!fresh) {
+			done = false;
+			break;
+		}
+		fresh->gen = gen;
+		for (i = 0; i < CFG_WORDS; i++)
+			fresh->v[i] = gen;
+
+		mutex_lock(&cfg_update_lock);
+		prev = rcu_replace_pointer(cfg_rcu, fresh,
+					   lockdep_is_held(&cfg_update_lock));
+		mutex_unlock(&cfg_update_lock);
+
+		/* Стару версію ще можуть читати: звільнить її ядро після grace period. */
+		kfree_rcu(prev, rcu);
+		break;
+	}
+	default:
+		break;
+	}
+	if (done)
+		updates = gen;
+
+	/* Поки експеримент іде, ставимо цю саму роботу в чергу ще раз. */
+	if (READ_ONCE(writer_on))
+		schedule_delayed_work(&cfg_writer, 1);
 }
 
 /* Прочитати конфігурацію: 0 — узгоджена версія, 1 — розірвана. */
 static __always_inline int read_cfg(enum mode mode)
 {
-unsigned long diff;
-int i;
+	unsigned long diff;
+	int i;
 
-switch (mode) {
-case M_NONE: {
-unsigned long gen = READ_ONCE(cfg_inplace.gen);
+	switch (mode) {
+	case M_NONE: {
+			unsigned long gen = READ_ONCE(cfg_inplace.gen);
 
-diff = 0;
-for (i = 0; i < CFG_WORDS; i++)
-diff |= READ_ONCE(cfg_inplace.v[i]) ^ gen;
-break;
-}
-case M_SPIN:
-spin_lock(&cfg_spin);
-diff = cfg_diff(&cfg_inplace);
-spin_unlock(&cfg_spin);
-break;
-case M_RW:
-read_lock(&cfg_rw);
-diff = cfg_diff(&cfg_inplace);
-read_unlock(&cfg_rw);
-break;
-case M_RCU:
-rcu_read_lock();
-diff = cfg_diff(rcu_dereference(cfg_rcu));
-rcu_read_unlock();
-break;
-default:
-diff = 0;
-break;
-}
-return diff != 0;
+			diff = 0;
+			for (i = 0; i < CFG_WORDS; i++)
+				diff |= READ_ONCE(cfg_inplace.v[i]) ^ gen;
+			break;
+		}
+	case M_SPIN:
+		spin_lock(&cfg_spin);
+		diff = cfg_diff(&cfg_inplace);
+		spin_unlock(&cfg_spin);
+		break;
+	case M_RW:
+		read_lock(&cfg_rw);
+		diff = cfg_diff(&cfg_inplace);
+		read_unlock(&cfg_rw);
+		break;
+	case M_RCU:
+		rcu_read_lock();
+		diff = cfg_diff(rcu_dereference(cfg_rcu));
+		rcu_read_unlock();
+		break;
+	default:
+		diff = 0;
+		break;
+	}
+	return diff != 0;
 }
 
 static int cfg_reader(void *data)

@@ -74,18 +74,18 @@ static noinline void transfer_naive(struct account *from, struct account *to, lo
  */
 static noinline void transfer_ordered(struct account *from, struct account *to, long amount)
 {
-struct account *lo = from, *hi = to;
+	struct account *lo = from, *hi = to;
 
-/* Порядок захоплення залежить лише від id, а не від напрямку переказу. */
-if (lo->id > hi->id)
-swap(lo, hi);
+	/* Порядок захоплення залежить лише від id, а не від напрямку переказу. */
+	if (lo->id > hi->id)
+		swap(lo, hi);
 
-mutex_lock(&lo->lock);
-mutex_lock(&hi->lock);
-from->balance -= amount;
-to->balance += amount;
-mutex_unlock(&hi->lock);
-mutex_unlock(&lo->lock);
+	mutex_lock(&lo->lock);
+	mutex_lock(&hi->lock);
+	from->balance -= amount;
+	to->balance += amount;
+	mutex_unlock(&hi->lock);
+	mutex_unlock(&lo->lock);
 }
 
 struct job {
